@@ -20,7 +20,7 @@ void check(CUresult err)
     }
 }
 
-int main()
+int main(int argc, char **argv)
 {
     int n = argc > 1 ? std::stoi(argv[1]) : 8;
     int k = argc > 2 ? std::stoi(argv[2]) : 2;
@@ -31,7 +31,7 @@ int main()
     int blocks = (count + threads - 1) / threads;
 
     CUdevice devices[num_gpus];
-    CUcontect contexts[num_gpus];
+    CUcontext contexts[num_gpus];
     CUmodule modules[num_gpus];
     CUfunction kernels[num_gpus];
 
@@ -39,7 +39,7 @@ int main()
 
     check(cuInit(0));
 
-    for (int i = 0; i < num_gpus; i++)
+    for (int g = 0; g < num_gpus; g++)
     {
         check(cuDeviceGet(&devices[g], g));
 
