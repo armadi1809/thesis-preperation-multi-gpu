@@ -60,7 +60,6 @@ int main(int argc, char **argv)
 #if BUFFERED
         check(cuMemAlloc(&buffers[g], count * sizeof(float)));
 #endif
-        check(cu)
     }
 
     check(cuCtxSetCurrent(contexts[0]));
