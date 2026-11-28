@@ -21,8 +21,8 @@ void check(CUresult err)
 
 int main()
 {
-    int n = 8;
-    int k = 2;
+    int n = argc > 1 ? std::stoi(argv[1]) : 8;
+    int k = argc > 2 ? std::stoi(argv[2]) : 2;
 
     constexpr int num_gpus = 2;
     int count = n / num_gpus;
