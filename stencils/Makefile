@@ -10,12 +10,13 @@ SIZES ?= 1024 65536 1048576 16777216 67108864 268435456
 ITERATIONS ?= 10 100
 GPUS ?= 1 2
 PREFETCH ?= 0 1
+VARIANTS ?= direct buffered halo
 RUNS ?= 5
 RESULTS ?= benchmark_results.csv
 
-.PHONY: all run direct buffered benchmark clean
+.PHONY: all run direct buffered halo benchmark clean
 
-all: stencil_direct stencil_buffered stencil_direct_prefetch stencil_buffered_prefetch
+all: stencil_direct stencil_buffered stencil_direct_prefetch stencil_buffered_prefetch stencil_halo
 
 stencil.ptx: stencil.cu
 	$(NVCC) -ptx -arch=$(ARCH) $< -o $@
@@ -32,11 +33,17 @@ stencil_direct_prefetch: main.cpp stencil.ptx
 stencil_buffered_prefetch: main.cpp stencil.ptx
 	$(NVCC) $(CXXFLAGS) -DBUFFERED=1 -DPREFETCH=1 $< -lcuda -o $@
 
+stencil_halo: main.cpp stencil.ptx
+	$(NVCC) $(CXXFLAGS) -DHALO=1 $< -lcuda -o $@
+
 direct: stencil_direct
 	./stencil_direct $(N) $(K) $(G)
 
 buffered: stencil_buffered
 	./stencil_buffered $(N) $(K) $(G)
+
+halo: stencil_halo
+	./stencil_halo $(N) $(K) $(G)
 
 run: all
 	@echo "Direct stencil (n=$(N), k=$(K), gpus=$(G))"
@@ -55,7 +62,8 @@ benchmark: all
 				for r in $$(seq 1 $(RUNS)); do \
 					for p in $(PREFETCH); do \
 						if [ $$p = 1 ]; then s=_prefetch; else s=; fi; \
-						for v in direct buffered; do \
+						for v in $(VARIANTS); do \
+							[ $$v = halo ] && [ $$p = 1 ] && continue; \
 							out=$$(./stencil_$$v$$s $$n $$k $$g); \
 							ms=$$(echo "$$out" | awk '/Execution time:/ {print $$3}'); \
 							echo "$$v,$$p,$$g,$$n,$$k,$$r,$$ms" | tee -a $(RESULTS); \
@@ -67,4 +75,4 @@ benchmark: all
 	done
 
 clean:
-	rm -f stencil_direct stencil_buffered stencil_direct_prefetch stencil_buffered_prefetch stencil.ptx
+	rm -f stencil_direct stencil_buffered stencil_direct_prefetch stencil_buffered_prefetch stencil_halo stencil.ptx

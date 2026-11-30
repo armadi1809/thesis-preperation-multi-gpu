@@ -7,6 +7,7 @@ import argparse
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import pandas as pd
 
 KEYS = ["variant", "prefetch", "gpus", "n", "k"]
@@ -53,11 +54,35 @@ def per_k_axes(ks):
     return fig, dict(zip(ks, axes[0]))
 
 
+COLORS = {("direct", 0): "C0", ("buffered", 0): "C1",
+          ("direct", 1): "C2", ("buffered", 1): "C3", ("halo", 0): "C4"}
+# GPU count -> (linestyle, marker, filled marker)
+GPU_STYLES = {1: ("-", "o", True), 2: ("--", "s", False),
+              4: (":", "^", False), 8: ("-.", "D", False)}
+
+
+def gpu_style(gpus):
+    linestyle, marker, filled = GPU_STYLES.get(gpus, ("-.", "x", False))
+    return dict(linestyle=linestyle, marker=marker, markersize=6,
+                markerfacecolor=None if filled else "white", markeredgewidth=1.5)
+
+
 def style(variant, prefetch, gpus):
-    colors = {("direct", 0): "C0", ("buffered", 0): "C1",
-              ("direct", 1): "C2", ("buffered", 1): "C3"}
-    return dict(color=colors.get((variant, prefetch)),
-                linestyle="-" if gpus == 1 else "--", marker="o")
+    return dict(color=COLORS.get((variant, prefetch)), linewidth=1.8, **gpu_style(gpus))
+
+
+def add_legends(fig, s):
+    """Separate legends: colour = variant, line/marker = GPU count."""
+    variants = s[["variant", "prefetch"]].drop_duplicates().sort_values(["prefetch", "variant"])
+    variant_handles = [Line2D([], [], color=COLORS.get((v, p)), linewidth=3, label=label(v, p))
+                       for v, p in variants.itertuples(index=False)]
+    gpu_handles = [Line2D([], [], color="black", label=f"{g} GPU" + ("s" if g > 1 else ""),
+                          **gpu_style(g)) for g in sorted(s.gpus.unique())]
+    first = fig.legend(handles=variant_handles, title="Variant", loc="upper left",
+                       bbox_to_anchor=(1.0, 0.95), frameon=False)
+    fig.add_artist(first)
+    fig.legend(handles=gpu_handles, title="GPUs", loc="upper left", handlelength=4,
+               bbox_to_anchor=(1.0, 0.55), frameon=False)
 
 
 def plot_metric(s, ks, column, ylabel, title, path, errorbars=False):
@@ -67,14 +92,14 @@ def plot_metric(s, ks, column, ylabel, title, path, errorbars=False):
             g = grp[grp.k == k].sort_values("n")
             yerr = [g["median"] - g["min"], g["max"] - g["median"]] if errorbars else None
             ax.errorbar(g["n"], g[column], yerr=yerr, capsize=3,
-                        label=label(variant, prefetch, gpus), **style(variant, prefetch, gpus))
+                        **style(variant, prefetch, gpus))
     for k, ax in axes.items():
         ax.set(xscale="log", yscale="log", xlabel="n (elements)", ylabel=ylabel,
                title=f"{title}, k={k}")
         ax.grid(True, which="both", alpha=0.3)
-    axes[ks[0]].legend(fontsize=8)
     fig.tight_layout()
-    fig.savefig(path, dpi=150)
+    add_legends(fig, s)
+    fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -89,16 +114,15 @@ def plot_speedup(s, ks, path):
     for (variant, prefetch, gpus), grp in multi.groupby(["variant", "prefetch", "gpus"]):
         for k, ax in axes.items():
             g = grp[grp.k == k].sort_values("n")
-            ax.plot(g["n"], g["speedup"], label=label(variant, prefetch, gpus),
-                    **style(variant, prefetch, gpus))
+            ax.plot(g["n"], g["speedup"], **style(variant, prefetch, gpus))
     for k, ax in axes.items():
         ax.axhline(1, color="grey", linewidth=1)
         ax.set(xscale="log", xlabel="n (elements)", ylabel="speedup vs 1 GPU",
                title=f"Multi-GPU speedup, k={k}")
         ax.grid(True, which="both", alpha=0.3)
-    axes[ks[0]].legend(fontsize=8)
     fig.tight_layout()
-    fig.savefig(path, dpi=150)
+    add_legends(fig, multi)
+    fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
