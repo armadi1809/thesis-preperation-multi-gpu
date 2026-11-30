@@ -131,14 +131,13 @@ int main(int argc, char **argv)
     // Stencil iterations.
     for (int j = 0; j < k; j++)
     {
-
+#if HALO
+        // Exchange all halos before launching any kernel, so no copy is
+        // queued behind a neighbour's running kernel.
         for (int g = 0; g < num_gpus; g++)
         {
             check(cuCtxSetCurrent(contexts[g]));
 
-            int offset = g * count;
-
-#if HALO
             int left = (g + num_gpus - 1) % num_gpus;
             int right = (g + 1) % num_gpus;
 
@@ -151,7 +150,16 @@ int main(int argc, char **argv)
                 cur[g] + (count + 1) * sizeof(float), contexts[g],
                 cur[right] + sizeof(float), contexts[right],
                 sizeof(float), nullptr));
+        }
+#endif
 
+        for (int g = 0; g < num_gpus; g++)
+        {
+            check(cuCtxSetCurrent(contexts[g]));
+
+            int offset = g * count;
+
+#if HALO
             int local_n = count + 2, one = 1;
             void *args[] = {
                 &cur[g], &nxt[g], &local_n, &one, &count};
