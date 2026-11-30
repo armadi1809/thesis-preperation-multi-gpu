@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #ifndef BUFFERED
 #define BUFFERED 0
@@ -25,17 +26,17 @@ int main(int argc, char **argv)
     int n = argc > 1 ? std::stoi(argv[1]) : 8;
     int k = argc > 2 ? std::stoi(argv[2]) : 2;
 
-    constexpr int num_gpus = 2;
+    int num_gpus = argc > 3 ? std::stoi(argv[3]) : 2;
     int count = n / num_gpus;
     int threads = 256;
     int blocks = (count + threads - 1) / threads;
 
-    CUdevice devices[num_gpus];
-    CUcontext contexts[num_gpus];
-    CUmodule modules[num_gpus];
-    CUfunction kernels[num_gpus];
+    std::vector<CUdevice> devices(num_gpus);
+    std::vector<CUcontext> contexts(num_gpus);
+    std::vector<CUmodule> modules(num_gpus);
+    std::vector<CUfunction> kernels(num_gpus);
 
-    CUdeviceptr buffers[num_gpus];
+    std::vector<CUdeviceptr> buffers(num_gpus);
 
     check(cuInit(0));
 
@@ -113,7 +114,7 @@ int main(int argc, char **argv)
                 args, nullptr));
         }
 
-        // Wait for both GPUs.
+        // Wait for all GPUs.
         for (int g = 0; g < num_gpus; g++)
         {
             check(cuCtxSetCurrent(contexts[g]));
