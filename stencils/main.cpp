@@ -10,6 +10,12 @@
 #define BUFFERED 0
 #endif
 
+// Prefetch each GPU's slice before timing, so Unified Memory migration
+// is excluded from the measurement.
+#ifndef PREFETCH
+#define PREFETCH 0
+#endif
+
 void check(CUresult err)
 {
     if (err != CUDA_SUCCESS)
@@ -78,6 +84,25 @@ int main(int argc, char **argv)
 
     for (int i = 0; i < n; i++)
         input[i] = 3.0f * i;
+
+#if PREFETCH
+    for (int g = 0; g < num_gpus; g++)
+    {
+        check(cuCtxSetCurrent(contexts[g]));
+
+        size_t offset = size_t(g) * count * sizeof(float);
+        size_t bytes = size_t(count) * sizeof(float);
+
+        check(cuMemPrefetchAsync(xs + offset, bytes, devices[g], nullptr));
+        check(cuMemPrefetchAsync(ys + offset, bytes, devices[g], nullptr));
+    }
+
+    for (int g = 0; g < num_gpus; g++)
+    {
+        check(cuCtxSetCurrent(contexts[g]));
+        check(cuCtxSynchronize());
+    }
+#endif
 
     auto start = std::chrono::steady_clock::now();
     // Stencil iterations.
