@@ -6,11 +6,8 @@
 #include <string>
 #include <vector>
 
-// Prefetch each GPU's slice before timing, so Unified Memory migration
-// is excluded from the measurement.
-#ifndef PREFETCH
-#define PREFETCH 0
-#endif
+// Without HALO: each GPU computes its slice of Unified Memory arrays in
+// place. Slices are prefetched to their GPU before timing.
 
 // Each GPU keeps its slice (plus one halo cell per side) in device memory
 // and only exchanges the boundary values with its neighbours each iteration.
@@ -20,7 +17,8 @@
 
 // With HALO: keep the per-GPU segments (slice + halos) in one Unified Memory
 // allocation instead of device memory. Segments are padded to 2 MiB so no
-// page is shared between GPUs.
+// page is shared between GPUs. Only supported together with WIDE (exchanging
+// halos in Unified Memory every iteration is in halo_unified.cpp).
 #ifndef UNIFIED
 #define UNIFIED 0
 #endif
@@ -30,6 +28,10 @@
 // side, so no data is exchanged between GPUs inside the loop.
 #ifndef WIDE
 #define WIDE 0
+#endif
+
+#if UNIFIED && !WIDE
+#error "UNIFIED requires WIDE; see halo_unified.cpp"
 #endif
 
 void check(CUresult err)
@@ -123,7 +125,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < n; i++)
         input[i] = 3.0f * i;
 
-#if PREFETCH
+#if !HALO
     for (int g = 0; g < num_gpus; g++)
     {
         check(cuCtxSetCurrent(contexts[g]));
@@ -194,16 +196,6 @@ int main(int argc, char **argv)
             int right = (g + 1) % num_gpus;
 
             // Halos are left neighbour's last and right neighbour's first element.
-#if UNIFIED
-            check(cuMemcpyAsync(
-                cur[g],
-                cur[left] + count * sizeof(float),
-                sizeof(float), nullptr));
-            check(cuMemcpyAsync(
-                cur[g] + (count + 1) * sizeof(float),
-                cur[right] + sizeof(float),
-                sizeof(float), nullptr));
-#else
             check(cuMemcpyPeerAsync(
                 cur[g], contexts[g],
                 cur[left] + count * sizeof(float), contexts[left],
@@ -212,7 +204,6 @@ int main(int argc, char **argv)
                 cur[g] + (count + 1) * sizeof(float), contexts[g],
                 cur[right] + sizeof(float), contexts[right],
                 sizeof(float), nullptr));
-#endif
         }
 #endif
 
