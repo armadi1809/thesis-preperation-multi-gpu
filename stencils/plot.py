@@ -55,7 +55,7 @@ def per_k_axes(ks):
 
 
 COLORS = {("direct", 0): "C0", ("buffered", 0): "C1",
-          ("direct", 1): "C2", ("buffered", 1): "C3", ("halo", 0): "C4"}
+          ("direct", 1): "C2", ("buffered", 1): "C3", ("halo", 0): "C4", ("halo_unified", 0): "C5"}
 # GPU count -> (linestyle, marker, filled marker)
 GPU_STYLES = {1: ("-", "o", True), 2: ("--", "s", False),
               4: (":", "^", False), 8: ("-.", "D", False)}

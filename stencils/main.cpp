@@ -6,10 +6,6 @@
 #include <string>
 #include <vector>
 
-#ifndef BUFFERED
-#define BUFFERED 0
-#endif
-
 // Prefetch each GPU's slice before timing, so Unified Memory migration
 // is excluded from the measurement.
 #ifndef PREFETCH
@@ -20,6 +16,13 @@
 // and only exchanges the boundary values with its neighbours each iteration.
 #ifndef HALO
 #define HALO 0
+#endif
+
+// With HALO: keep the per-GPU segments (slice + halos) in one Unified Memory
+// allocation instead of device memory. Segments are padded to 2 MiB so no
+// page is shared between GPUs.
+#ifndef UNIFIED
+#define UNIFIED 0
 #endif
 
 void check(CUresult err)
@@ -48,7 +51,6 @@ int main(int argc, char **argv)
     std::vector<CUmodule> modules(num_gpus);
     std::vector<CUfunction> kernels(num_gpus);
 
-    std::vector<CUdeviceptr> buffers(num_gpus);
     std::vector<CUdeviceptr> cur(num_gpus), nxt(num_gpus);
 
     check(cuInit(0));
@@ -66,16 +68,9 @@ int main(int argc, char **argv)
             &modules[g], "stencil.ptx"));
 
         check(cuModuleGetFunction(
-            &kernels[g],
-            modules[g],
-            BUFFERED ? "stencil_buffered"
-                     : "stencil_direct"));
+            &kernels[g], modules[g], "stencil_direct"));
 
-#if BUFFERED
-        check(cuMemAlloc(&buffers[g], count * sizeof(float)));
-#endif
-
-#if HALO
+#if HALO && !UNIFIED
         // Layout: [left halo | count elements | right halo].
         check(cuMemAlloc(&cur[g], (count + 2) * sizeof(float)));
         check(cuMemAlloc(&nxt[g], (count + 2) * sizeof(float)));
@@ -83,6 +78,21 @@ int main(int argc, char **argv)
     }
 
     check(cuCtxSetCurrent(contexts[0]));
+
+#if HALO && UNIFIED
+    size_t page = 2 << 20;
+    size_t seg = ((count + 2) * sizeof(float) + page - 1) / page * page;
+
+    CUdeviceptr cur_base, nxt_base;
+    check(cuMemAllocManaged(&cur_base, num_gpus * seg, CU_MEM_ATTACH_GLOBAL));
+    check(cuMemAllocManaged(&nxt_base, num_gpus * seg, CU_MEM_ATTACH_GLOBAL));
+
+    for (int g = 0; g < num_gpus; g++)
+    {
+        cur[g] = cur_base + g * seg;
+        nxt[g] = nxt_base + g * seg;
+    }
+#endif
 
     CUdeviceptr xs, ys;
 
@@ -125,7 +135,24 @@ int main(int argc, char **argv)
                        xs + size_t(g) * count * sizeof(float),
                        count * sizeof(float)));
     }
+
+#if UNIFIED
+    for (int g = 0; g < num_gpus; g++)
+    {
+        check(cuCtxSetCurrent(contexts[g]));
+        check(cuMemPrefetchAsync(cur[g], seg, devices[g], nullptr));
+        check(cuMemPrefetchAsync(nxt[g], seg, devices[g], nullptr));
+    }
+
+    for (int g = 0; g < num_gpus; g++)
+    {
+        check(cuCtxSetCurrent(contexts[g]));
+        check(cuCtxSynchronize());
+    }
 #endif
+#endif
+    // futhark stencil can a realostic compiler do this
+    // unified memory with explicit mempry management..
 
     auto start = std::chrono::steady_clock::now();
     // Stencil iterations.
@@ -142,6 +169,16 @@ int main(int argc, char **argv)
             int right = (g + 1) % num_gpus;
 
             // Halos are left neighbour's last and right neighbour's first element.
+#if UNIFIED
+            check(cuMemcpyAsync(
+                cur[g],
+                cur[left] + count * sizeof(float),
+                sizeof(float), nullptr));
+            check(cuMemcpyAsync(
+                cur[g] + (count + 1) * sizeof(float),
+                cur[right] + sizeof(float),
+                sizeof(float), nullptr));
+#else
             check(cuMemcpyPeerAsync(
                 cur[g], contexts[g],
                 cur[left] + count * sizeof(float), contexts[left],
@@ -150,6 +187,7 @@ int main(int argc, char **argv)
                 cur[g] + (count + 1) * sizeof(float), contexts[g],
                 cur[right] + sizeof(float), contexts[right],
                 sizeof(float), nullptr));
+#endif
         }
 #endif
 
@@ -157,24 +195,12 @@ int main(int argc, char **argv)
         {
             check(cuCtxSetCurrent(contexts[g]));
 
-            int offset = g * count;
-
 #if HALO
             int local_n = count + 2, one = 1;
             void *args[] = {
                 &cur[g], &nxt[g], &local_n, &one, &count};
-#elif BUFFERED
-            // Copy the current slice into local memory.
-            check(cuMemcpyAsync(
-                buffers[g],
-                xs + offset * sizeof(float),
-                count * sizeof(float),
-                nullptr));
-
-            void *args[] = {
-                &xs, &buffers[g], &ys,
-                &n, &offset, &count};
 #else
+            int offset = g * count;
             void *args[] = {
                 &xs, &ys, &n, &offset, &count};
 #endif
@@ -232,16 +258,17 @@ int main(int argc, char **argv)
     check(cuMemFree(xs));
     check(cuMemFree(ys));
 
+#if HALO && UNIFIED
+    check(cuMemFree(cur_base));
+    check(cuMemFree(nxt_base));
+#endif
+
     // Cleanup.
     for (int g = 0; g < num_gpus; g++)
     {
         check(cuCtxSetCurrent(contexts[g]));
 
-#if BUFFERED
-        check(cuMemFree(buffers[g]));
-#endif
-
-#if HALO
+#if HALO && !UNIFIED
         check(cuMemFree(cur[g]));
         check(cuMemFree(nxt[g]));
 #endif
