@@ -25,6 +25,13 @@
 #define UNIFIED 0
 #endif
 
+// With HALO: use halos of width k (stencil radius * iterations), filled once
+// before the loop. Each iteration recomputes a region one cell narrower per
+// side, so no data is exchanged between GPUs inside the loop.
+#ifndef WIDE
+#define WIDE 0
+#endif
+
 void check(CUresult err)
 {
     if (err != CUDA_SUCCESS)
@@ -45,6 +52,14 @@ int main(int argc, char **argv)
     int count = n / num_gpus;
     int threads = 256;
     int blocks = (count + threads - 1) / threads;
+    int w = WIDE ? k : 1; // halo width per side (HALO only)
+    int local_n = count + 2 * w;
+
+    if (HALO && w > count)
+    {
+        std::cerr << "halo width " << w << " exceeds slice size " << count << "\n";
+        return 1;
+    }
 
     std::vector<CUdevice> devices(num_gpus);
     std::vector<CUcontext> contexts(num_gpus);
@@ -72,8 +87,8 @@ int main(int argc, char **argv)
 
 #if HALO && !UNIFIED
         // Layout: [left halo | count elements | right halo].
-        check(cuMemAlloc(&cur[g], (count + 2) * sizeof(float)));
-        check(cuMemAlloc(&nxt[g], (count + 2) * sizeof(float)));
+        check(cuMemAlloc(&cur[g], local_n * sizeof(float)));
+        check(cuMemAlloc(&nxt[g], local_n * sizeof(float)));
 #endif
     }
 
@@ -81,7 +96,7 @@ int main(int argc, char **argv)
 
 #if HALO && UNIFIED
     size_t page = 2 << 20;
-    size_t seg = ((count + 2) * sizeof(float) + page - 1) / page * page;
+    size_t seg = (local_n * sizeof(float) + page - 1) / page * page;
 
     CUdeviceptr cur_base, nxt_base;
     check(cuMemAllocManaged(&cur_base, num_gpus * seg, CU_MEM_ATTACH_GLOBAL));
@@ -131,9 +146,19 @@ int main(int argc, char **argv)
     for (int g = 0; g < num_gpus; g++)
     {
         check(cuCtxSetCurrent(contexts[g]));
-        check(cuMemcpy(cur[g] + sizeof(float),
-                       xs + size_t(g) * count * sizeof(float),
+
+        size_t left = (size_t(g) * count + n - w) % n;
+        size_t mine = size_t(g) * count;
+        size_t right = (size_t(g) + 1) * count % n;
+
+        check(cuMemcpy(cur[g], xs + left * sizeof(float),
+                       w * sizeof(float)));
+        check(cuMemcpy(cur[g] + w * sizeof(float),
+                       xs + mine * sizeof(float),
                        count * sizeof(float)));
+        check(cuMemcpy(cur[g] + (w + count) * sizeof(float),
+                       xs + right * sizeof(float),
+                       w * sizeof(float)));
     }
 
 #if UNIFIED
@@ -158,7 +183,7 @@ int main(int argc, char **argv)
     // Stencil iterations.
     for (int j = 0; j < k; j++)
     {
-#if HALO
+#if HALO && !WIDE
         // Exchange all halos before launching any kernel, so no copy is
         // queued behind a neighbour's running kernel.
         for (int g = 0; g < num_gpus; g++)
@@ -196,9 +221,15 @@ int main(int argc, char **argv)
             check(cuCtxSetCurrent(contexts[g]));
 
 #if HALO
-            int local_n = count + 2, one = 1;
+#if WIDE
+            // Valid input region shrinks by one cell per side each iteration.
+            int first = j + 1, len = local_n - 2 * (j + 1);
+#else
+            int first = 1, len = count;
+#endif
+            blocks = (len + threads - 1) / threads;
             void *args[] = {
-                &cur[g], &nxt[g], &local_n, &one, &count};
+                &cur[g], &nxt[g], &local_n, &first, &len};
 #else
             int offset = g * count;
             void *args[] = {
@@ -234,7 +265,7 @@ int main(int argc, char **argv)
     {
         check(cuCtxSetCurrent(contexts[g]));
         check(cuMemcpy(xs + size_t(g) * count * sizeof(float),
-                       cur[g] + sizeof(float),
+                       cur[g] + w * sizeof(float),
                        count * sizeof(float)));
     }
 #endif

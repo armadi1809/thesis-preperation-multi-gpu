@@ -10,13 +10,13 @@ SIZES ?= 16777216 67108864 268435456
 ITERATIONS ?= 10 100
 GPUS ?= 1 2
 PREFETCH ?= 0 1
-VARIANTS ?= direct halo halo_unified
+VARIANTS ?= direct halo halo_unified halo_wide
 RUNS ?= 5
 RESULTS ?= benchmark_results.csv
 
-.PHONY: all run direct halo halo_unified benchmark clean
+.PHONY: all run direct halo halo_unified halo_wide benchmark clean
 
-all: stencil_direct stencil_direct_prefetch stencil_halo stencil_halo_unified
+all: stencil_direct stencil_direct_prefetch stencil_halo stencil_halo_unified stencil_halo_wide
 
 stencil.ptx: stencil.cu
 	$(NVCC) -ptx -arch=$(ARCH) $< -o $@
@@ -33,6 +33,9 @@ stencil_halo: main.cpp stencil.ptx
 stencil_halo_unified: main.cpp stencil.ptx
 	$(NVCC) $(CXXFLAGS) -DHALO=1 -DUNIFIED=1 $< -lcuda -o $@
 
+stencil_halo_wide: main.cpp stencil.ptx
+	$(NVCC) $(CXXFLAGS) -DHALO=1 -DUNIFIED=1 -DWIDE=1 $< -lcuda -o $@
+
 # Reference only, not part of `all` or `benchmark`.
 stencil_buffered: buffered.cpp stencil.ptx
 	$(NVCC) $(CXXFLAGS) $< -lcuda -o $@
@@ -46,6 +49,9 @@ halo: stencil_halo
 halo_unified: stencil_halo_unified
 	./stencil_halo_unified $(N) $(K) $(G)
 
+halo_wide: stencil_halo_wide
+	./stencil_halo_wide $(N) $(K) $(G)
+
 run: all
 	@echo "Direct stencil (n=$(N), k=$(K), gpus=$(G))"
 	./stencil_direct $(N) $(K) $(G)
@@ -53,6 +59,8 @@ run: all
 	./stencil_halo $(N) $(K) $(G)
 	@echo "Unified-memory halo stencil (n=$(N), k=$(K), gpus=$(G))"
 	./stencil_halo_unified $(N) $(K) $(G)
+	@echo "Wide-halo (no exchange) stencil (n=$(N), k=$(K), gpus=$(G))"
+	./stencil_halo_wide $(N) $(K) $(G)
 
 # Writes CSV rows (variant,prefetch,gpus,n,k,run,ms) to stdout and $(RESULTS).
 benchmark: all
@@ -78,4 +86,4 @@ benchmark: all
 	done
 
 clean:
-	rm -f stencil_direct stencil_direct_prefetch stencil_halo stencil_halo_unified stencil_buffered stencil.ptx
+	rm -f stencil_direct stencil_direct_prefetch stencil_halo stencil_halo_unified stencil_halo_wide stencil_buffered stencil.ptx
